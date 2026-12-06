@@ -1,0 +1,208 @@
+---
+name: ego-background-ops
+description: "Operate the agent's Chrome/ego browser in the BACKGROUND by default - never steal the user's foreground window. Use whenever browser work happens through ego_* tools, CDP, or bsk_* and the window must stay out of the way: 别抢我前台, 后台操作, 不要弹出来, 我还在用电脑, background scraping, unattended automation, or any browser task where popping the window forward is unacceptable. Carries the exact CDP calls that un-minimize Chrome, the bg-ego.mjs driver that avoids them, and the window-state tooling to verify it."
+---
+
+# Ego Background Ops — 浏览器默认后台操作
+
+## 铁律
+
+**浏览器操作默认不占用前台。** 窗口该 minimized 就 minimized，该在后台就在后台。
+用户没主动说"我要看"，就不要把窗口弹出来、不要抢焦点、不要 activate 标签页。
+
+这不是"优化"，是默认行为。前台可见是需要理由的例外，不是默认。
+
+---
+
+## 为什么会被抢前台（已实测验证）
+
+本机实测发现，以下**三个** CDP 调用会把最小化窗口弹回 `normal`。Chrome 版本、窗口管理器和其他插件也可能引入额外触发点，所以操作后仍要检查窗口状态。
+
+| CDP 调用 | 后果 | ego 里谁在调 |
+|---|---|---|
+| `Target.activateTarget` | 弹回前台 ❌ | `switchTab` / `createTab` / `ensureRealTab` / `useSpace` |
+| `Page.bringToFront` | 弹回前台 ❌ | `ego-browser --open` 路径 |
+| `Target.createTarget`（默认 `background:false`） | 弹回前台 ❌ | `createTab` 未传 background |
+
+**本机回归清单（最小化下已通过测试）**：
+
+- `Runtime.evaluate` — 读写 DOM、取值、点按钮（配合下方合成事件）
+- `Input.dispatchMouseEvent` / `dispatchKeyEvent` — 真实输入事件
+- `Page.captureScreenshot` — 截图
+- `Page.navigate` — 导航
+- `Emulation.setDeviceMetricsOverride` — 视口模拟
+- `Target.attachToTarget` — 附着标签页（**不激活**）
+- `Target.createTarget` + `background:true` — 后台开新标签
+- `Target.getTargets` / `Browser.getWindowBounds` — 只读查询
+
+**本机观察**：最小化窗口里 `document.visibilityState === "visible"`、`hasFocus() === true`、
+`requestAnimationFrame` 持续运行。本机 ego Chrome 启动参数包含
+`--disable-renderer-backgrounding --disable-backgrounding-occluded-windows
+--disable-background-timer-throttling`，因此这些后台操作没有被节流。
+**"最小化就不能自动化"是误解；具体网站仍可能自行判断焦点或可见性。**
+
+---
+
+## 决策：用哪条路
+
+```
+需要浏览器操作
+├─ 只是读页面 / 取值 / 截图 / 点击
+│   └─ bg-ego.mjs（本 skill）→ 不调用已知的提窗 API，保持后台
+├─ 需要多标签协同
+│   └─ bg-ego.mjs 的 tabs / useTab / newTab(background:true)
+├─ 用户明确要看（"打开给我看" / "截图我看看"）
+│   └─ ego_* 工具，并先 minimize 掉再操作
+└─ 需要登录态 / 用户交互 / 验证码
+    └─ 这时才允许前台，操作完立刻 minimize
+```
+
+---
+
+## 工具一：bg-ego.mjs（主武器）
+
+路径：`tools/bg-ego.mjs`
+
+直连浏览器 CDP，**从不调 `activateTarget`，开标签一律 `background:true`**。
+不会主动最小化或恢复窗口；调用期间保持窗口原有状态。
+
+```bash
+node tools/bg-ego.mjs <<'EOF'
+{"op":"tabs"}
+{"op":"useTab","title":"寿司管家"}
+{"op":"info"}
+{"op":"eval","expr":"document.title"}
+{"op":"snapshot"}
+{"op":"click","selector":"button.submit"}
+{"op":"fill","selector":"#q","value":"搜索词"}
+{"op":"goto","url":"https://example.com"}
+{"op":"screenshot","path":"C:/tmp/shot.png"}
+EOF
+```
+
+单条也行：
+
+```bash
+node tools/bg-ego.mjs --op eval --expr "document.title"
+```
+
+### op 速查
+
+| op | 作用 | 备注 |
+|---|---|---|
+| `tabs` | 列所有标签（含 targetId / title / url / current） | 先跑这个定位 |
+| `useTab` | 附着到指定标签 | 用 `targetId` / `title` / `url` 匹配；**不激活** |
+| `newTab` | 后台开新标签并等加载 | 固定 `background:true`；传 false 会报错 |
+| `closeTab` | 关标签 | 可按 title / url 匹配，不必先 useTab |
+| `info` | url / title / 视口 / visibility / focused | |
+| `eval` | 执行 JS 表达式 | `await:true` 支持 Promise |
+| `snapshot` | 页面大纲：可交互元素 + 正文摘要 | 比整页 HTML 省 token |
+| `click` | 按 selector 或坐标点 | 自动滚动到视口；元素缺失或被遮挡时失败 |
+| `fill` | 写值 + 派发 input/change | 受控组件用 `keys` |
+| `keys` | 逐字符真实按键 | 对付只认真实输入的框 |
+| `goto` | 导航并等 readyState | |
+| `scroll` | 滚轮 | `dx` / `dy` |
+| `screenshot` | 截图存盘 | 最小化下正常 |
+| `window` | 只读报告窗口状态 | 验证用 |
+
+环境变量 `BG_EGO_WS` 可指向别的 CDP 实例，`BG_EGO_STATE` 可指定其他 browser.json；默认读
+`%LOCALAPPDATA%\ego-lite-linux\browser.json`。运行需要 Node.js 22+。
+
+可靠性约定：
+- 任一命令失败就停止后续命令，CLI 返回非零退出码，避免在错误标签页继续操作。
+- `useTab` / `closeTab` 按标题或 URL 匹配到多个标签时会报错，改用唯一 `targetId`。
+- `goto` 等待 `document.readyState === "complete"`；SPA 的异步请求或业务渲染仍需另外等待。
+- 本工具只保证自身不调用提窗 API；其他会话、插件或网页弹窗仍可能改变窗口状态。
+
+---
+
+## 工具二：winstate.ps1（窗口状态）
+
+路径：`tools/winstate.ps1`
+
+用 `browser.json` 的 pid 精确锁定 agent 窗口——**不要按标题找**，标题一直在变。
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tools/winstate.ps1 -Action report
+powershell -NoProfile -ExecutionPolicy Bypass -File tools/winstate.ps1 -Action minimize
+powershell -NoProfile -ExecutionPolicy Bypass -File tools/winstate.ps1 -Action restore
+```
+
+输出：
+
+```
+AGENT_PID=41884
+AGENT_WINDOWS=1
+AGENT_WINDOW hwnd=5443388 minimized=True title=... - Google Chrome
+FOREGROUND pid=23600 minimized=False is_agent=False title=...
+```
+
+`is_agent=True` 就是抢了前台。操作前后各跑一次做回归。
+
+必须用 `powershell -NoProfile -ExecutionPolicy Bypass -File <路径>` 调用。
+直接 `&` 会被执行策略拒。
+
+---
+
+## 用 ego_* 工具时的后台纪律
+
+ego 工具链本身（`page.evaluate` / `page.locator().click()` / `page.goto`）不抢焦点，
+实测最小化下全部正常。抢焦点的是工具层里的 `switchTab` / `createTab`。
+所以：
+
+1. **不要在共享实例上开新标签** → 用 `bg-ego.mjs` 的 `newTab(background:true)`，
+   或者直接 `useTab` 附着到已有标签。
+2. **不要在共享实例上切标签** → `ego_navigate` 到新 URL 会走 `ensureRealTab` →
+   `switchTab` → `activateTarget`。改用 `bg-ego.mjs` 的 `useTab` + `goto`。
+3. **`ego_browser --open` 路径永远弹前台** → 避开。
+4. 操作完检查 `winstate.ps1 -Action report`，`is_agent=True` 就立刻 `-Action minimize`。
+
+### 共享实例的坑
+
+同一个 ego 浏览器被多个会话共用时，别的会话切标签会把窗口拽到前台，
+还会把你的附着目标抢走。症状是 `info` 返回的 URL 突然变了、窗口标题乱跳。
+看到这个就 `tabs` 重新定位，别硬跑。
+
+---
+
+## 首次配置（可选，锦上添花）
+
+插件配置 `chromeArgs` 追加启动参数，**冷启动生效**：
+
+```
+--disable-background-timer-throttling
+--disable-backgrounding-occluded-windows
+--disable-renderer-backgrounding
+```
+
+这三条 ego 默认已带（见 `chrome.mjs` 的 `LAUNCH_FLAGS`）。
+`CHROME_BLOCKED` 会拒绝 `--headless`、`--no-startup-window`、`--user-data-dir`
+等危险参数，不用试。
+
+`disableFrameRelay: true` 可关掉看板 / screencast / cast worker，
+少一个会调 `Browser.setWindowBounds({windowState:"normal"})` 的组件。
+代价是失去可视化面板。纯后台批量任务值得开。
+
+---
+
+## 自检清单
+
+操作前：
+- [ ] 真的需要浏览器吗？能用 HTTP 就别开浏览器
+- [ ] 用 `bg-ego.mjs` 还是 ego_*？多标签/新标签 → bg-ego.mjs
+- [ ] `winstate.ps1 -Action report` 记下基线
+
+操作后：
+- [ ] `winstate.ps1 -Action report`，`is_agent` 必须 `False`
+- [ ] 是 `True` → 立刻 `-Action minimize`，并检查是哪个调用干的
+
+---
+
+## 反面清单（别做）
+
+- ❌ 为了"保险"把窗口弹出来看一眼
+- ❌ 用 `ego_navigate` 在共享实例上换页
+- ❌ 用 `Target.createTarget` 不传 `background:true`
+- ❌ 按窗口标题找 agent 窗口（标题一直在变）
+- ❌ 以为"最小化就点不了"——最小化什么都能点
+- ❌ 操作完不管窗口状态

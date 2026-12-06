@@ -1,0 +1,146 @@
+# ego-background-ops
+
+让 DSH 的 ego / Chrome 浏览器**默认在后台工作**：读取页面、点击、输入、切换标签、截图，都不主动把窗口弹到用户前台。
+
+这是一个可直接安装的 DSH skill，同时提供独立的 Node.js CDP 驱动。
+
+## 为什么需要它
+
+部分 ego 工具路径会调用 `Target.activateTarget`、`Page.bringToFront`，或以默认 `background:false` 创建标签。在 Windows 上，这些调用可能把已经最小化的 Chrome 重新提到前台。
+
+`tools/bg-ego.mjs` 直接使用 CDP：
+
+- 附着标签时不调用 `Target.activateTarget`；
+- 不调用 `Page.bringToFront`；
+- 新标签固定使用 `background:true`，拒绝 `background:false`；
+- 命令失败后立即停止，不再对可能错误的标签执行后续操作；
+- 窗口工具只读报告状态，只有显式 `-Action minimize|restore` 才改变窗口。
+
+## 环境
+
+- DSH ego-browser 正在运行，并存在 `browser.json`；
+- Node.js **22 或更新版本**（使用内置 `WebSocket`）；
+- `bg-ego.mjs` 依赖 Node.js 标准库，无 npm 第三方依赖；
+- `winstate.ps1` 使用 Win32 API，仅支持 Windows；CDP 驱动本身可在其他平台配合 `BG_EGO_WS` 使用。
+
+## 安装为 DSH skill
+
+将完整目录复制到：
+
+```text
+%USERPROFILE%\.dsh\skills\ego-background-ops
+```
+
+也可以直接克隆为该目录：
+
+```powershell
+git clone https://github.com/ikunkun3/ego-background-ops "$env:USERPROFILE\.dsh\skills\ego-background-ops"
+```
+
+新会话中选择 `ego-background-ops` skill 即可。若当前会话的 skill 目录已经缓存，重新打开会话。
+
+## 快速使用
+
+先列出标签：
+
+```powershell
+node tools/bg-ego.mjs --op tabs
+```
+
+读取当前附着的页面：
+
+```powershell
+node tools/bg-ego.mjs --op info
+node tools/bg-ego.mjs --op snapshot
+```
+
+按唯一 `targetId` 附着标签，再点击和输入。将下面的 JSON Lines 通过 stdin 传入：
+
+```json
+{"op":"useTab","targetId":"TARGET_ID"}
+{"op":"fill","selector":"#q","value":"background test"}
+{"op":"click","selector":"button[type=submit]"}
+{"op":"screenshot","path":"artifacts/result.png"}
+```
+
+PowerShell 示例：
+
+```powershell
+@'
+{"op":"useTab","targetId":"TARGET_ID"}
+{"op":"info"}
+'@ | node tools/bg-ego.mjs
+```
+
+单条命令也可以全部使用参数：
+
+```powershell
+node tools/bg-ego.mjs --op eval --expr "document.title"
+node tools/bg-ego.mjs --op goto --url "https://example.com" --timeout 20000
+```
+
+### 支持的操作
+
+`tabs`、`useTab`、`newTab`、`closeTab`、`info`、`eval`、`snapshot`、`click`、`fill`、`keys`、`goto`、`scroll`、`screenshot`、`window`。
+
+关键行为：
+
+- `useTab` / `closeTab` 的标题或 URL 匹配不唯一时会失败，需传 `targetId`；
+- `click` 会滚动元素到视口中央，并拒绝点击被遮挡的元素；
+- `fill` 拒绝禁用或只读控件；只接受真实键盘输入的控件使用 `keys`；
+- `goto` 等待 `document.readyState === "complete"`，不等于 SPA 完成全部异步渲染；
+- 所有命令共享一次调用内的附着状态，任一失败即终止，进程退出码为 1。
+
+## 窗口状态检查（Windows）
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tools/winstate.ps1 -Action report
+powershell -NoProfile -ExecutionPolicy Bypass -File tools/winstate.ps1 -Action minimize
+powershell -NoProfile -ExecutionPolicy Bypass -File tools/winstate.ps1 -Action restore
+```
+
+工具通过 `%LOCALAPPDATA%\ego-lite-linux\browser.json` 中的 PID 定位 agent Chrome，避免按不断变化的窗口标题匹配。
+
+## 指定其他浏览器实例
+
+```powershell
+$env:BG_EGO_WS = "ws://127.0.0.1:9222/devtools/browser/BROWSER_ID"
+# 或者指定另一份状态文件：
+$env:BG_EGO_STATE = "D:\path\to\browser.json"
+```
+
+`BG_EGO_WS` 优先于 `BG_EGO_STATE`。CDP 能执行页面 JavaScript 并控制浏览器，只连接自己明确选择的实例，不要把调试端口暴露到不可信网络。
+
+## 测试
+
+无需安装依赖：
+
+```powershell
+npm test
+```
+
+测试包括：
+
+- 参数校验、失败即停、错误退出路径、重复标签保护等单元测试；
+- 启动**独立临时 Chrome profile** 的集成回归：最小化后完成建标签、读取、输入、点击、截图、导航和关标签，并反复断言窗口保持 `minimized`；
+- 集成测试不会附着或操作用户正在使用的 ego 浏览器。可通过 `CHROME_PATH` 指定 Chrome 可执行文件；测试需要能启动有窗口 Chrome 的桌面环境。
+
+## 已知边界
+
+- 输入与点击只操作顶层文档，不自动穿透 iframe 或 closed shadow root；
+- `keys` 发送字符事件，不处理浏览器级快捷键、文件选择框或原生权限弹窗；
+- 不等待网络空闲，也不判断业务页面是否已经“加载完成”；SPA 需要按页面条件继续轮询；
+- 这不是反检测或指纹伪装工具，不改变网站对自动化、焦点或可见性的判断。若网站会主动弹窗或聚焦，应结合 `winstate.ps1 -Action report` 做回归检查。
+
+## 发布前审计结论
+
+- 无第三方运行时依赖；
+- 无硬编码个人路径、账号、令牌或浏览器登录数据；
+- 不把真实浏览器调试文件、截图或临时 profile 纳入版本控制；
+- 不承诺“所有环境下绝不抢前台”：其他会话、插件、网页弹窗和窗口管理器仍可能改变焦点，工具会提供回归检查手段。
+
+完整操作规则见 [SKILL.md](SKILL.md)。
+
+## License
+
+MIT

@@ -37,6 +37,13 @@
 git clone https://github.com/ikunkun3/ego-background-ops "$env:USERPROFILE\.dsh\skills\ego-background-ops"
 ```
 
+或一条命令自动探测并安装：
+
+```bash
+python install.py            # 自动探测 skill 目录并复制
+python install.py --link     # 开发模式：目录联接，改一处生效
+```
+
 新会话中选择 `ego-background-ops` skill 即可。若当前会话的 skill 目录已经缓存，重新打开会话。
 
 ## 快速使用

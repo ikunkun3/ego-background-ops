@@ -40,8 +40,10 @@ async function windowState(cdp, session) {
 }
 
 const chrome = findChrome();
+// 无显示器（headless CI / SSH 环境）下跳过：验证"保持最小化"需要真实窗口管理器。
+const noDisplay = process.platform === "linux" && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY;
 
-test("isolated Chrome stays minimized through every supported operation", { skip: !chrome, timeout: 60000 }, async () => {
+test("isolated Chrome stays minimized through every supported operation", { skip: !chrome || noDisplay, timeout: 60000 }, async () => {
   const profile = mkdtempSync(join(tmpdir(), "bg-ego-test-"));
   const child = spawn(chrome, [
     `--user-data-dir=${profile}`,

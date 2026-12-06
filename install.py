@@ -9,11 +9,15 @@
 只依赖 Python 3.8+ 标准库，零第三方依赖。
 """
 import argparse
+import datetime
+import glob
+import json
 import os
 import shutil
 import sys
 
 NAME = "ego-background-ops"
+NATIVE_FILES = ("chrome.mjs", "transport.mjs", "tabs.mjs", "window-fit.mjs")
 
 
 def _home():
@@ -34,6 +38,57 @@ def _default_targets():
             seen.add(k)
             uniq.append(p)
     return uniq
+
+
+def _plugin_roots():
+    """Every dsh-ego-browser under the DSH home profiles, newest path first."""
+    home = os.environ.get("DSH_HOME") or os.path.join(_home(), ".dsh")
+    pattern = os.path.join(home, "profiles", "*", "node_modules", "dsh-ego-browser")
+    found = [p for p in glob.glob(pattern) if os.path.isdir(p)]
+    return sorted(found, key=lambda p: os.path.getmtime(p), reverse=True)
+
+
+def _install_native(repo, force=False):
+    roots = _plugin_roots()
+    if not roots:
+        print("没有找到 dsh-ego-browser。先启动一次 DSH 的 ego 浏览器，或把插件装到 profiles/*/node_modules。")
+        return False
+    ok = True
+    for root in roots:
+        pkg = os.path.join(root, "package.json")
+        version = "?"
+        try:
+            with open(pkg, encoding="utf-8") as fh:
+                version = json.load(fh).get("version", "?")
+        except OSError:
+            pass
+        if version != "0.9.9" and not force:
+            print(f"跳过 {root}：版本 {version} 未验证（本补丁针对 0.9.9；确认兼容可加 --force）")
+            ok = False
+            continue
+        src_dir = os.path.join(repo, "native", "ego-linux", "src")
+        dst_dir = os.path.join(root, "runtime", "ego-linux", "src")
+        if not os.path.isdir(dst_dir):
+            print(f"跳过 {root}：找不到 runtime/ego-linux/src")
+            ok = False
+            continue
+        stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+        backup = os.path.join(_home(), ".dsh", "skill-backups", f"ego-native-{stamp}")
+        os.makedirs(backup, exist_ok=True)
+        for name in NATIVE_FILES:
+            src = os.path.join(src_dir, name)
+            dst = os.path.join(dst_dir, name)
+            if not os.path.isfile(src):
+                print(f"  缺少补丁文件：{src}")
+                ok = False
+                continue
+            if os.path.isfile(dst):
+                shutil.copy2(dst, os.path.join(backup, name))
+            shutil.copy2(src, dst)
+            print(f"  已打补丁：{dst}")
+        print(f"  原文件备份：{backup}")
+        print("  需要完全退出并重启 DSH，旧浏览器进程与已加载的插件模块才会换成新代码。")
+    return ok
 
 
 def _relink(src, dst):
@@ -82,6 +137,9 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description="安装 ego-background-ops 为 skill")
     ap.add_argument("--target", help="强制安装到指定目录")
     ap.add_argument("--link", action="store_true", help="用目录联接代替复制")
+    ap.add_argument("--native", action="store_true",
+                    help="同时给本机 dsh-ego-browser 0.9.9 打原生后台补丁（默认不动插件）")
+    ap.add_argument("--force", action="store_true", help="版本不同也强制打原生补丁")
     a = ap.parse_args(argv)
 
     src = os.path.dirname(os.path.abspath(__file__))
@@ -103,6 +161,11 @@ def main(argv=None):
         print("  列标签：  node tools/bg-ego.mjs --op tabs")
         print("  读页面：  node tools/bg-ego.mjs --op snapshot")
         print("  看窗口：  powershell -NoProfile -ExecutionPolicy Bypass -File tools/winstate.ps1 -Action report")
+        if a.native:
+            print()
+            print("给 dsh-ego-browser 打原生后台补丁：")
+            if not _install_native(src, a.force):
+                return 1
         return 0
 
     print("所有候选目录都安装失败。")

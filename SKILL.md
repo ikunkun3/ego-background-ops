@@ -35,10 +35,11 @@ description: "Operate the agent's Chrome/ego browser in the BACKGROUND by defaul
 - `Target.createTarget` + `background:true` — 后台开新标签
 - `Target.getTargets` / `Browser.getWindowBounds` — 只读查询
 
-**本机观察**：最小化窗口里 `document.visibilityState === "visible"`、`hasFocus() === true`、
-`requestAnimationFrame` 持续运行。本机 ego Chrome 启动参数包含
-`--disable-renderer-backgrounding --disable-backgrounding-occluded-windows
---disable-background-timer-throttling`，因此这些后台操作没有被节流。
+**本机观察**：最小化窗口里 `document.visibilityState === "visible"`、`hasFocus() === true`。
+但要注意：**如果窗口从一出生就 minimized，它的渲染器可能根本不出帧**，
+`requestAnimationFrame` 永远不触发，任何 `await` 一帧的 `Runtime.evaluate` 都会挂住。
+原生补丁会在每个页面 session 自动启用 `Emulation.setFocusEmulationEnabled`，
+让最小化页面继续出帧；只装 `bg-ego.mjs` 时没有这层保护，依赖 rAF 的页面需要先打补丁。
 **"最小化就不能自动化"是误解；具体网站仍可能自行判断焦点或可见性。**
 
 ---
@@ -116,7 +117,40 @@ node tools/bg-ego.mjs --op eval --expr "document.title"
 
 ---
 
-## 工具二：winstate.ps1（窗口状态）
+## 工具二：原生补丁（让所有 ego_* 路径默认后台）
+
+`bg-ego.mjs` 只保证自己这条链路不抢前台。DSH 自带的 `ego_navigate` /
+`ego_tabs` 仍会走 `Target.activateTarget` / `Page.bringToFront`，所以要让**整套工具**
+默认后台，必须给 `dsh-ego-browser` 打补丁：
+
+```bash
+python install.py --native
+```
+
+补丁文件在 `native/ego-linux/src/`，针对 `dsh-ego-browser 0.9.9`：
+
+- 冷启动加 `--start-minimized`，并加 `--disable-features=CalculateNativeWinOcclusion`；
+- 传输层丢弃 `Target.activateTarget` / `Page.bringToFront`，`Target.createTarget` 强制
+  `background:true`，建窗后立即最小化；
+- 每个页面 session 自动 `Emulation.setFocusEmulationEnabled({enabled:true})`，恢复出帧；
+- `window-fit.mjs` 在窗口 minimized 时不再强制 `windowState:"normal"`。
+
+原文件备份到 `~/.dsh/skill-backups/ego-native-<时间戳>/`。
+**必须完全退出 DSH 再启动**；旧浏览器进程和旧模块不会热加载。
+显式前台：启动前设 `EGO_LINUX_FOREGROUND=1`。
+
+验证（隔离临时 profile，不碰真实浏览器）：
+
+```powershell
+node tools/verify-native-background.mjs
+```
+
+期望输出 `initial/afterActivation/afterResize = "minimized"`、`visibility = "visible"`、
+`frames = 10`。任何一步变成 `normal` 或 rAF 超时，补丁就没生效。
+
+---
+
+## 工具三：winstate.ps1（窗口状态）
 
 路径：`tools/winstate.ps1`
 
@@ -146,16 +180,14 @@ FOREGROUND pid=23600 minimized=False is_agent=False title=...
 
 ## 用 ego_* 工具时的后台纪律
 
-ego 工具链本身（`page.evaluate` / `page.locator().click()` / `page.goto`）不抢焦点，
-实测最小化下全部正常。抢焦点的是工具层里的 `switchTab` / `createTab`。
-所以：
+ego 工具链本身（`page.evaluate` / `page.locator().click()` / `page.goto`）不抢焦点。
+会抢焦点的是工具层里的 `switchTab` / `createTab`，而原生补丁已在传输层统一拦截。
 
-1. **不要在共享实例上开新标签** → 用 `bg-ego.mjs` 的 `newTab(background:true)`，
-   或者直接 `useTab` 附着到已有标签。
-2. **不要在共享实例上切标签** → `ego_navigate` 到新 URL 会走 `ensureRealTab` →
-   `switchTab` → `activateTarget`。改用 `bg-ego.mjs` 的 `useTab` + `goto`。
-3. **`ego_browser --open` 路径永远弹前台** → 避开。
-4. 操作完检查 `winstate.ps1 -Action report`，`is_agent=True` 就立刻 `-Action minimize`。
+- **已打原生补丁**：直接用 `ego_*` 即可，切标签、开新标签、打开 URL 都保持后台；
+- **未打补丁**：新标签用 `bg-ego.mjs` 的 `newTab(background:true)`，切标签用
+  `useTab` + `goto`，避开 `ego_navigate` 和 `ego-browser --open`；
+- 无论哪种情况，操作完跑一次 `winstate.ps1 -Action report`，`is_agent=True` 就
+  `-Action minimize`。
 
 ### 共享实例的坑
 
@@ -165,23 +197,14 @@ ego 工具链本身（`page.evaluate` / `page.locator().click()` / `page.goto`�
 
 ---
 
-## 首次配置（可选，锦上添花）
+## 首次配置（可选）
 
-插件配置 `chromeArgs` 追加启动参数，**冷启动生效**：
-
-```
---disable-background-timer-throttling
---disable-backgrounding-occluded-windows
---disable-renderer-backgrounding
-```
-
-这三条 ego 默认已带（见 `chrome.mjs` 的 `LAUNCH_FLAGS`）。
+原生补丁已经覆盖启动参数与提窗调用，**不需要再手改 `chromeArgs`**。
 `CHROME_BLOCKED` 会拒绝 `--headless`、`--no-startup-window`、`--user-data-dir`
-等危险参数，不用试。
+等危险参数，别往配置里塞。
 
-`disableFrameRelay: true` 可关掉看板 / screencast / cast worker，
-少一个会调 `Browser.setWindowBounds({windowState:"normal"})` 的组件。
-代价是失去可视化面板。纯后台批量任务值得开。
+`disableFrameRelay: true` 可关掉看板 / screencast / cast worker；纯后台批量任务可以开，
+代价是失去可视化面板。
 
 ---
 

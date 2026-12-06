@@ -42,9 +42,37 @@ git clone https://github.com/ikunkun3/ego-background-ops "$env:USERPROFILE\.dsh\
 ```bash
 python install.py            # 自动探测 skill 目录并复制
 python install.py --link     # 开发模式：目录联接，改一处生效
+python install.py --native   # 同时给本机 dsh-ego-browser 0.9.9 打原生后台补丁
 ```
 
 新会话中选择 `ego-background-ops` skill 即可。若当前会话的 skill 目录已经缓存，重新打开会话。
+
+## 原生后台补丁（让所有 ego_* 路径都后台）
+
+只装 skill 时，`bg-ego.mjs` 自带的后台行为立即生效；但 DSH 原来的 `ego_navigate` / `ego_tabs` 仍可能调用 `Target.activateTarget` / `Page.bringToFront`。要让整套 ego 工具默认后台，需要给 `dsh-ego-browser` 打补丁：
+
+```bash
+python install.py --native
+```
+
+补丁内容（`native/ego-linux/src/`）：
+
+- Chrome 冷启动带 `--start-minimized`，并关闭 Windows 原生遮挡检测，避免最小化窗口的渲染器被冻结；
+- 传输层默认丢弃 `Target.activateTarget` 与 `Page.bringToFront`，新标签强制 `background:true`，建窗后立即最小化；
+- 每个页面 session 自动启用焦点仿真，让最小化窗口的 `requestAnimationFrame` 继续运行；
+- 窗口缩放逻辑保留原 `minimized` 状态，不再强行恢复 `normal`。
+
+原文件会备份到 `~/.dsh/skill-backups/ego-native-<时间戳>/`。**完全退出并重启 DSH** 后生效；旧浏览器进程不会热加载补丁。
+
+需要临时把窗口放到前台时，设置 `EGO_LINUX_FOREGROUND=1` 再启动。
+
+### 验证
+
+```powershell
+node tools/verify-native-background.mjs
+```
+
+该脚本使用隔离的临时 profile 冷启动真实 Chrome，验证建标签、激活、窗口缩放后仍为 `minimized`，页面可见且 rAF 正常，不会碰用户正在用的浏览器。
 
 ## 快速使用
 
@@ -137,7 +165,8 @@ npm test
 - 输入与点击只操作顶层文档，不自动穿透 iframe 或 closed shadow root；
 - `keys` 发送字符事件，不处理浏览器级快捷键、文件选择框或原生权限弹窗；
 - 不等待网络空闲，也不判断业务页面是否已经“加载完成”；SPA 需要按页面条件继续轮询；
-- 这不是反检测或指纹伪装工具，不改变网站对自动化、焦点或可见性的判断。若网站会主动弹窗或聚焦，应结合 `winstate.ps1 -Action report` 做回归检查。
+- 这不是反检测或指纹伪装工具。原生补丁会启用 CDP 焦点仿真，让最小化页面继续出帧，但它不伪装 `navigator.webdriver`、指纹或网络特征；
+- 某些网站仍可能通过 `window.open`、通知或原生权限弹窗抢前台，这类行为不受 CDP 控制；`winstate.ps1 -Action report` 可发现窗口是否被提到前面。
 
 ## 发布前审计结论
 

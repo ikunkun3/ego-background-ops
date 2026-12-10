@@ -197,6 +197,38 @@ ego 工具链本身（`page.evaluate` / `page.locator().click()` / `page.goto`�
 
 ---
 
+## 工具四：每个对话一个独立浏览器（默认开启，随 `--native` 一起装）
+
+装了原生补丁后，**每个 DSH 会话第一次用到浏览器时各自新开一个 Chrome**，互不干扰：
+
+- 独立 pid、独立 CDP 端口、独立 `--user-data-dir`；
+- cookie / 登录态 / 缓存 / task space / 标签 / 窗口尺寸 / 鼠标位置全部独立；
+- 独立 `browser.json` / `task-spaces.json` / `ego-cast.json` / `spaces-server.json`；
+- 每个会话一个 `--serve` 常驻 shim，不再全插件共用一个；
+- 会话间不共用全局串行锁，一个会话的调用不会卡住另一个。
+
+布局：`%LOCALAPPDATA%\ego-lite-linux\sessions\<会话短ID>\` 与 `...\profiles\<会话短ID>\`。
+
+关闭或覆盖：
+
+- 插件设置 `sessionIsolatedBrowsers: false`，或环境变量 `EGO_BROWSER_SESSION_ISOLATION=0`；
+- 宿主环境显式的 `EGO_LINUX_STATE_DIR` / `EGO_LINUX_DATA_DIR` / `EGO_LINUX_PROFILE` 优先级最高。
+
+确认当前会话用的是哪个浏览器：`ego_status` / `ego_doctor` 的返回里带
+`session`、`stateDir`、`profileDir`。TUI 面板与 cast server 没有自己的会话，跟随最近活跃的会话。
+
+验证（起两个真浏览器，跑完自动清理）：
+
+```powershell
+node tools/verify-session-isolation.mjs
+node tests/session-isolation.test.mjs   # 15 条断言，不需要装 dsh-ego-browser
+```
+
+**注意**：隔离是每会话一个浏览器，所以"别的会话把窗口拽到前台"这个坑在隔离后基本消失，
+但同一个会话里的并发调用仍然共享同一个浏览器。
+
+---
+
 ## 首次配置（可选）
 
 原生补丁已经覆盖启动参数与提窗调用，**不需要再手改 `chromeArgs`**。

@@ -23,6 +23,12 @@ jobs:
       - name: Unit tests (no Chrome needed)
         run: npm run test:unit
 
+      # session-isolation.test.mjs extracts the isolation helpers out of the
+      # shipped native/lib/index.js and evaluates them in a sandbox, so it runs
+      # anywhere without a dsh-ego-browser install.
+      - name: Session isolation tests
+        run: npm run test:isolation
+
       # native-runtime.test.mjs skips itself unless EGO_NATIVE_ROOT points at an
       # installed dsh-ego-browser runtime; in CI it reports as skipped, not failed.
       - name: Native runtime tests (skipped without an ego install)

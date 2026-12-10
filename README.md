@@ -74,6 +74,46 @@ node tools/verify-native-background.mjs
 
 该脚本使用隔离的临时 profile 冷启动真实 Chrome，验证建标签、激活、窗口缩放后仍为 `minimized`，页面可见且 rAF 正常，不会碰用户正在用的浏览器。
 
+## 每个对话一个独立浏览器（默认开启）
+
+`python install.py --native` 同时会安装会话隔离补丁（`native/lib/index.js` + `native/ego-linux/src/paths.mjs`）。装上之后，**每个 DSH 会话第一次用到浏览器时，会各自新开一个互不干扰的 Chrome**：
+
+| 维度 | 隔离后 |
+| --- | --- |
+| Chrome 进程 | 每个会话一个独立 pid、独立 CDP 端口 |
+| 用户数据 | 独立的 `--user-data-dir`，cookie / 登录态 / 缓存互不共享 |
+| 标签与窗口 | 独立的 task space、标签、窗口尺寸、鼠标位置 |
+| 状态文件 | 独立的 `browser.json` / `task-spaces.json` / `ego-cast.json` / `spaces-server.json` |
+| 常驻 shim | 每个会话一个 `--serve` 进程，不再全插件共用一个 |
+| 并发 | 会话间不再共用一把全局串行锁，一个会话的调用不会阻塞另一个 |
+
+目录布局：
+
+```text
+%LOCALAPPDATA%\ego-lite-linux\sessions\<会话短ID>\   # browser.json 等状态
+%LOCALAPPDATA%\ego-lite-linux\profiles\<会话短ID>\   # Chrome user-data-dir
+```
+
+会话短 ID 取自 DSH session id，去掉 `session-` 前缀后清洗并截前 8 位。
+
+开关与覆盖：
+
+- 关闭隔离（回到所有会话共用一个浏览器）：在插件设置里把 `sessionIsolatedBrowsers` 设为 `false`，或在宿主环境设 `EGO_BROWSER_SESSION_ISOLATION=0`；
+- 宿主环境里显式写了 `EGO_LINUX_STATE_DIR` / `EGO_LINUX_DATA_DIR` / `EGO_LINUX_PROFILE` 时，以你写的为准；
+- `ego_status` / `ego_doctor` 的返回里会带 `session`、`stateDir`、`profileDir`，可以直接确认当前会话用的是哪个浏览器。
+
+TUI 面板与 cast server 自身没有会话，它们跟随最近活跃的那个会话。
+
+### 验证
+
+```powershell
+node tools/verify-session-isolation.mjs
+```
+
+该脚本用两组不同的 `EGO_LINUX_STATE_DIR` / `EGO_LINUX_PROFILE` 驱动真实的 shipped runtime，起两个浏览器，断言它们的 pid、CDP 端口、wsUrl、profile 目录、state 目录两两不同，且各自的 `browser.json` 只指向自己的进程，跑完自动 `--stop` 并清理临时目录。
+
+另有 `tests/session-isolation.test.mjs`（15 条断言）：它从 `native/lib/index.js` 抽取隔离 helper 在沙箱里求值，所以不需要本机装 dsh-ego-browser 就能跑；helper 改名或契约变化时它会失败而不是静默通过。
+
 ## 快速使用
 
 先列出标签：

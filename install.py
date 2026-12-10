@@ -17,7 +17,15 @@ import shutil
 import sys
 
 NAME = "ego-background-ops"
-NATIVE_FILES = ("chrome.mjs", "transport.mjs", "tabs.mjs", "window-fit.mjs")
+# (repo-relative source, plugin-relative destination)
+NATIVE_FILES = (
+    ("native/ego-linux/src/chrome.mjs", "runtime/ego-linux/src/chrome.mjs"),
+    ("native/ego-linux/src/tabs.mjs", "runtime/ego-linux/src/tabs.mjs"),
+    ("native/ego-linux/src/transport.mjs", "runtime/ego-linux/src/transport.mjs"),
+    ("native/ego-linux/src/window-fit.mjs", "runtime/ego-linux/src/window-fit.mjs"),
+    ("native/ego-linux/src/paths.mjs", "runtime/ego-linux/src/paths.mjs"),
+    ("native/lib/index.js", "lib/index.js"),
+)
 
 
 def _home():
@@ -72,18 +80,23 @@ def _install_native(repo, force=False):
             print(f"跳过 {root}：找不到 runtime/ego-linux/src")
             ok = False
             continue
+        if not os.path.isfile(os.path.join(root, "lib", "index.js")):
+            print(f"跳过 {root}：找不到 lib/index.js")
+            ok = False
+            continue
         stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
         backup = os.path.join(_home(), ".dsh", "skill-backups", f"ego-native-{stamp}")
         os.makedirs(backup, exist_ok=True)
-        for name in NATIVE_FILES:
-            src = os.path.join(src_dir, name)
-            dst = os.path.join(dst_dir, name)
+        for rel_src, rel_dst in NATIVE_FILES:
+            src = os.path.join(repo, *rel_src.split("/"))
+            dst = os.path.join(root, *rel_dst.split("/"))
             if not os.path.isfile(src):
                 print(f"  缺少补丁文件：{src}")
                 ok = False
                 continue
             if os.path.isfile(dst):
-                shutil.copy2(dst, os.path.join(backup, name))
+                flat = rel_dst.replace("/", "__")
+                shutil.copy2(dst, os.path.join(backup, flat))
             shutil.copy2(src, dst)
             print(f"  已打补丁：{dst}")
         print(f"  原文件备份：{backup}")
